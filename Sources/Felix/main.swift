@@ -19,8 +19,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var sensitivityItems: [NSMenuItem] = []
     private var typingProfileItems: [NSMenuItem] = []
     private var applicationFilterModeItems: [NSMenuItem] = []
-    private let includedAppsMenu = NSMenu(title: "Included Apps")
-    private let excludedAppsMenu = NSMenu(title: "Excluded Apps")
     private var correctionFeedback: [UUID: CorrectionFeedback] = [:]
     private var glowColor: NSColor = {
         guard let components = UserDefaults.standard.array(forKey: "glowColor") as? [Double],
@@ -34,29 +32,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let menu = NSMenu()
         menu.autoenablesItems = false
         menu.delegate = self
+        add("Accessibility Settings...", action: #selector(openAccessibility), symbol: "accessibility", to: menu)
+        add("Glow Colour...", action: #selector(chooseGlowColor), symbol: "paintpalette", to: menu)
+        add("Replacements...", action: #selector(editReplacements), symbol: "pencil", to: menu)
+        ignore = add("Ignore Last Correction", action: #selector(ignoreLast), symbol: "text.badge.minus", to: menu)
+        ignore.toolTip = "Ignore the original word or phrase from the last correction"
+        let other = NSMenu(title: "Other")
+        other.autoenablesItems = false
+        let otherItem = NSMenuItem(title: other.title, action: nil, keyEquivalent: "")
+        otherItem.image = NSImage(systemSymbolName: "ellipsis.circle", accessibilityDescription: other.title)
+        otherItem.submenu = other
+        menu.addItem(otherItem)
+
         status.isEnabled = false
         counter.isEnabled = false
         activity.isEnabled = false
-        pause = add("Pause", action: #selector(togglePaused), symbol: "pause", to: menu)
-        let sensitivityMenu = NSMenu(title: "Sensitivity")
-        sensitivityMenu.autoenablesItems = false
-        let sensitivityItem = NSMenuItem(title: "Sensitivity", action: nil, keyEquivalent: "")
-        sensitivityItem.image = NSImage(systemSymbolName: "slider.horizontal.3", accessibilityDescription: "Sensitivity")
-        sensitivityItem.submenu = sensitivityMenu
-        menu.addItem(sensitivityItem)
+        other.addItem(status)
+        other.addItem(counter)
+        other.addItem(activity)
+        add("Check Focused Field", action: #selector(checkFocusedField), symbol: "stethoscope", to: other)
+        add("Input Monitoring Settings...", action: #selector(openInputMonitoring), symbol: "keyboard", to: other)
+        other.addItem(.separator())
+        pause = add("Pause", action: #selector(togglePaused), symbol: "pause", to: other)
+        other.addItem(.separator())
+
         for level in CorrectionSensitivity.allCases {
-            let option = NSMenuItem(title: level.title, action: #selector(setSensitivity(_:)), keyEquivalent: "")
-            option.target = self
+            let option = add(
+                "Sensitivity: \(level.title)", action: #selector(setSensitivity(_:)),
+                symbol: "slider.horizontal.3", to: other
+            )
             option.representedObject = level.rawValue
-            sensitivityMenu.addItem(option)
             sensitivityItems.append(option)
         }
-        let typingMenu = NSMenu(title: "Typing Profile")
-        typingMenu.autoenablesItems = false
-        let typingItem = NSMenuItem(title: "Typing Profile", action: nil, keyEquivalent: "")
-        typingItem.image = NSImage(systemSymbolName: "keyboard", accessibilityDescription: "Typing Profile")
-        typingItem.submenu = typingMenu
-        menu.addItem(typingItem)
+        other.addItem(.separator())
         for (title, key) in [
             ("Fix Double Capitals", "capitals"),
             ("Prioritise Repeated-Letter Fixes", "repeats"),
@@ -65,50 +73,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let option = NSMenuItem(title: title, action: #selector(toggleTypingFeature(_:)), keyEquivalent: "")
             option.target = self
             option.representedObject = key
-            typingMenu.addItem(option)
+            other.addItem(option)
             typingProfileItems.append(option)
         }
-        typingMenu.addItem(.separator())
-        add("Edit Replacements...", action: #selector(editReplacements), symbol: "pencil", to: typingMenu)
-        add("Reset Typing Profile...", action: #selector(resetTypingProfile), symbol: "arrow.counterclockwise", to: typingMenu)
-        let applicationsMenu = NSMenu(title: "Apps")
-        applicationsMenu.autoenablesItems = false
-        let applicationsItem = NSMenuItem(title: "Apps", action: nil, keyEquivalent: "")
-        applicationsItem.image = NSImage(systemSymbolName: "app.badge.checkmark", accessibilityDescription: "Apps")
-        applicationsItem.submenu = applicationsMenu
-        menu.addItem(applicationsItem)
+        add("Reset Typing Profile...", action: #selector(resetTypingProfile), symbol: "arrow.counterclockwise", to: other)
+        other.addItem(.separator())
         for mode in ApplicationFilterMode.allCases {
             let option = NSMenuItem(title: mode.title, action: #selector(setApplicationFilterMode(_:)), keyEquivalent: "")
             option.target = self
             option.representedObject = mode.rawValue
-            applicationsMenu.addItem(option)
+            other.addItem(option)
             applicationFilterModeItems.append(option)
         }
-        applicationsMenu.addItem(.separator())
-        for listMenu in [includedAppsMenu, excludedAppsMenu] {
-            listMenu.autoenablesItems = false
-            listMenu.delegate = self
-            let listItem = NSMenuItem(title: listMenu.title, action: nil, keyEquivalent: "")
-            listItem.submenu = listMenu
-            applicationsMenu.addItem(listItem)
+        for (title, list) in [("Included Apps...", ApplicationFilterMode.include), ("Excluded Apps...", .exclude)] {
+            let option = add(title, action: #selector(editApplicationList(_:)), symbol: "app.badge.checkmark", to: other)
+            option.representedObject = list.rawValue
         }
-        add("Glow Colour...", action: #selector(chooseGlowColor), symbol: "paintpalette", to: menu)
-        ignore = add("Ignore Last Correction", action: #selector(ignoreLast), symbol: "text.badge.minus", to: menu)
-        ignore.toolTip = "Ignore the original word or phrase from the last correction"
-        let settingsMenu = NSMenu(title: "Settings")
-        settingsMenu.autoenablesItems = false
-        let settingsItem = NSMenuItem(title: "Settings", action: nil, keyEquivalent: "")
-        settingsItem.image = NSImage(systemSymbolName: "gearshape", accessibilityDescription: "Settings")
-        settingsItem.submenu = settingsMenu
-        menu.addItem(settingsItem)
-        settingsMenu.addItem(status)
-        settingsMenu.addItem(counter)
-        settingsMenu.addItem(activity)
-        settingsMenu.addItem(.separator())
-        add("Check Focused Field", action: #selector(checkFocusedField), symbol: "stethoscope", to: settingsMenu)
-        add("Accessibility Settings...", action: #selector(openAccessibility), symbol: "accessibility", to: settingsMenu)
-        add("Input Monitoring Settings...", action: #selector(openInputMonitoring), symbol: "keyboard", to: settingsMenu)
-        menu.addItem(.separator())
         add("Quit", action: #selector(quit), symbol: "power", to: menu)
         item.menu = menu
         statusItem = item
@@ -135,11 +115,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
-        if let list = applicationList(for: menu) {
-            updateApplicationsMenu(menu, list: list)
-        } else if menu === statusItem?.menu {
-            updateMenu()
-        }
+        if menu === statusItem?.menu { updateMenu() }
     }
 
     func menuWillOpen(_ menu: NSMenu) {
@@ -414,18 +390,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         )
     }
 
-    private func applicationList(for menu: NSMenu?) -> ApplicationFilterMode? {
-        if menu === includedAppsMenu { return .include }
-        if menu === excludedAppsMenu { return .exclude }
-        return nil
-    }
-
-    private func updateApplicationsMenu(_ menu: NSMenu, list: ApplicationFilterMode) {
-        menu.removeAllItems()
-        add("Add App...", action: #selector(addApplication(_:)), symbol: "plus", to: menu)
-        menu.addItem(.separator())
-
-        let selected = engine.applicationFilter.applications(in: list)
+    private func applicationNames(including selected: Set<String>) -> [String: String] {
         var applications: [String: String] = [:]
         for identifier in selected {
             if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: identifier) {
@@ -441,17 +406,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             else { continue }
             applications[identifier] = application.localizedName ?? identifier
         }
-        for (identifier, name) in applications.sorted(by: {
-            let order = $0.value.localizedStandardCompare($1.value)
-            return order == .orderedSame ? $0.key < $1.key : order == .orderedAscending
-        }) {
-            let item = NSMenuItem(title: name, action: #selector(toggleApplication(_:)), keyEquivalent: "")
-            item.target = self
-            item.representedObject = identifier
-            item.toolTip = identifier
-            item.state = selected.contains(identifier) ? .on : .off
-            menu.addItem(item)
-        }
+        return applications
     }
 
     @objc private func setApplicationFilterMode(_ sender: NSMenuItem) {
@@ -464,22 +419,68 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         engine.setApplicationFilterMode(mode)
     }
 
-    @objc private func toggleApplication(_ sender: NSMenuItem) {
-        guard let identifier = sender.representedObject as? String,
-              let list = applicationList(for: sender.menu)
+    @objc private func editApplicationList(_ sender: NSMenuItem) {
+        guard let rawValue = sender.representedObject as? String,
+              let list = ApplicationFilterMode(rawValue: rawValue)
         else {
             NSSound.beep()
             return
         }
-        let selected = engine.applicationFilter.applications(in: list).contains(identifier)
-        engine.setApplication(identifier, selected: !selected, in: list)
+        let saved = engine.applicationFilter.applications(in: list)
+        var selected = saved
+        var applications = applicationNames(including: saved)
+        NSApplication.shared.activate(ignoringOtherApps: true)
+        while true {
+            let alert = NSAlert()
+            alert.messageText = list == .include ? "Included Apps" : "Excluded Apps"
+            alert.informativeText = "Check the apps you want in this list."
+            alert.addButton(withTitle: "Save")
+            alert.addButton(withTitle: "Cancel")
+            alert.addButton(withTitle: "Add App...")
+
+            let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 360, height: 200))
+            scroll.hasVerticalScroller = true
+            scroll.borderType = .bezelBorder
+            let rowHeight: CGFloat = 24
+            let document = NSView(frame: NSRect(
+                x: 0, y: 0, width: scroll.contentSize.width,
+                height: max(scroll.contentSize.height, rowHeight * CGFloat(applications.count) + 12)
+            ))
+            let buttons = applications.sorted {
+                let order = $0.value.localizedStandardCompare($1.value)
+                return order == .orderedSame ? $0.key < $1.key : order == .orderedAscending
+            }.enumerated().map { row, entry in
+                let button = NSButton(checkboxWithTitle: entry.value, target: nil, action: nil)
+                button.frame = NSRect(
+                    x: 8, y: document.bounds.height - 6 - rowHeight * CGFloat(row + 1),
+                    width: document.bounds.width - 16, height: rowHeight
+                )
+                button.state = selected.contains(entry.key) ? .on : .off
+                button.toolTip = entry.key
+                document.addSubview(button)
+                return (entry.key, button)
+            }
+            scroll.documentView = document
+            scroll.contentView.scroll(to: NSPoint(x: 0, y: document.bounds.height - scroll.contentSize.height))
+            alert.accessoryView = scroll
+
+            let response = alert.runModal()
+            guard response == .alertFirstButtonReturn || response == .alertThirdButtonReturn else { return }
+            selected = Set(buttons.compactMap { $0.1.state == .on ? $0.0 : nil })
+            if response == .alertFirstButtonReturn {
+                for identifier in saved.symmetricDifference(selected) {
+                    engine.setApplication(identifier, selected: selected.contains(identifier), in: list)
+                }
+                return
+            }
+            if let application = chooseApplication(for: list) {
+                applications[application.identifier] = application.name
+                selected.insert(application.identifier)
+            }
+        }
     }
 
-    @objc private func addApplication(_ sender: NSMenuItem) {
-        guard let list = applicationList(for: sender.menu) else {
-            NSSound.beep()
-            return
-        }
+    private func chooseApplication(for list: ApplicationFilterMode) -> (identifier: String, name: String)? {
         let panel = NSOpenPanel()
         panel.title = list == .include ? "Include an App" : "Exclude an App"
         panel.prompt = "Add App"
@@ -488,16 +489,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         panel.allowsMultipleSelection = false
         panel.directoryURL = URL(fileURLWithPath: "/Applications", isDirectory: true)
         NSApplication.shared.activate(ignoringOtherApps: true)
-        guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard panel.runModal() == .OK, let url = panel.url else { return nil }
         guard let identifier = Bundle(url: url)?.bundleIdentifier, !identifier.isEmpty else {
             let alert = NSAlert()
             alert.alertStyle = .warning
             alert.messageText = "Unable to Add App"
             alert.informativeText = "The selected app does not have a bundle identifier. Choose another app."
             alert.runModal()
-            return
+            return nil
         }
-        engine.setApplication(identifier, selected: true, in: list)
+        return (identifier.lowercased(), FileManager.default.displayName(atPath: url.path))
     }
 
     @objc private func ignoreLast() {
