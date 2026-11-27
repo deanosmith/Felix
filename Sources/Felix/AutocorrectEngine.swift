@@ -896,11 +896,16 @@ final class AutocorrectEngine: NSObject {
         }
 
         typedBuffer = source.replacingCharacters(in: editRange, with: replacementSegment)
+        let bounds = await client.bounds(
+            ofWord: candidate.replacement, typed: typedBuffer, in: target.element
+        )
         correctionCount += 1
         lastCorrection = candidate
-        activity = "Correction applied; word bounds unavailable"
+        activity = bounds == nil ? "Correction applied; word bounds unavailable" : "Correction applied"
         correctionLog.notice("Correction applied")
-        correctionLog.notice("Word glow unavailable: editor did not expose text bounds")
+        if bounds == nil {
+            correctionLog.notice("Word glow unavailable: editor did not expose text bounds")
+        }
         undoRecord = .opaque(OpaqueUndoRecord(
             target: target,
             range: NSRange(
@@ -910,7 +915,7 @@ final class AutocorrectEngine: NSObject {
             original: candidate.original,
             replacement: candidate.replacement
         ))
-        onCorrection?(nil)
+        onCorrection?(bounds)
         onChange?()
     }
 

@@ -644,6 +644,106 @@ final class AccessibilityTextClient {
         return bounds(for: "AXBoundsForTextMarkerRange", value: markers, of: focused)
     }
 
+    func bounds(ofWord word: String, typed: String, in element: AXUIElement) async -> CGRect? {
+        let normalizedTyped = typed.replacingOccurrences(of: "\u{00A0}", with: " ")
+        let deadline = ProcessInfo.processInfo.systemUptime + 0.12
+        repeat {
+            if let rect = visibleBounds(ofWord: word, typed: normalizedTyped, in: element) {
+                return rect
+            }
+            do {
+                try await Task.sleep(for: .milliseconds(8))
+            } catch { return nil }
+        } while !Task.isCancelled && ProcessInfo.processInfo.systemUptime < deadline
+        return nil
+    }
+
+    private func visibleBounds(ofWord word: String, typed: String, in root: AXUIElement) -> CGRect? {
+        guard (word as NSString).length > 0 else { return nil }
+        var best: (rect: CGRect, width: CGFloat)?
+        var remaining = 500
+        func visit(_ element: AXUIElement, depth: Int) {
+            guard remaining > 0, depth < 14 else { return }
+            remaining -= 1
+            if let value = attribute(kAXValueAttribute, of: element) as? String,
+               let frame = elementFrame(element),
+               let wordRange = trailingWordRange(word, in: value),
+               sharesTypedSuffix(value, typed: typed) {
+                let sourceLength = (value as NSString).length
+                if sourceLength > 0, frame.width >= 4, (4..<80).contains(frame.height) {
+                    let start = frame.minX + frame.width * CGFloat(wordRange.location) / CGFloat(sourceLength)
+                    let width = max(frame.width * CGFloat(wordRange.length) / CGFloat(sourceLength), 4)
+                    let rect = CGRect(
+                        x: start, y: frame.minY,
+                        width: min(width, frame.maxX - start), height: frame.height
+                    )
+                    if best == nil || frame.width <= best!.width {
+                        best = (rect, frame.width)
+                    }
+                }
+            }
+            guard let children = attribute(kAXChildrenAttribute, of: element) as? [AXUIElement] else { return }
+            for child in children.prefix(80) {
+                visit(child, depth: depth + 1)
+                if remaining == 0 { return }
+            }
+        }
+        visit(root, depth: 0)
+        return best?.rect
+    }
+
+    private func sharesTypedSuffix(_ value: String, typed: String) -> Bool {
+        let line = value.replacingOccurrences(of: "\u{00A0}", with: " ")
+        guard !line.isEmpty, !typed.isEmpty else { return false }
+        return typed.hasSuffix(line) || line.hasSuffix(typed)
+    }
+
+    private func trailingWordRange(_ word: String, in value: String) -> NSRange? {
+        let source = value.replacingOccurrences(of: "\u{00A0}", with: " ") as NSString
+        let wordLength = (word as NSString).length
+        guard wordLength > 0, source.length >= wordLength else { return nil }
+        let separators = CharacterSet.whitespaces.union(CharacterSet(charactersIn: ".!?,;:\u{2026}"))
+        var end = source.length
+        var removed = 0
+        while end > 0, removed < 4 {
+            let character = source.substring(with: NSRange(location: end - 1, length: 1))
+            guard character.unicodeScalars.allSatisfy({ separators.contains($0) }) else { break }
+            end -= 1
+            removed += 1
+        }
+        guard end >= wordLength else { return nil }
+        let start = end - wordLength
+        guard source.substring(with: NSRange(location: start, length: wordLength)) == word else { return nil }
+        if start > 0 {
+            let previous = source.substring(with: NSRange(location: start - 1, length: 1))
+            guard previous.unicodeScalars.allSatisfy({ !Character($0).isLetter }) else { return nil }
+        }
+        return NSRange(location: start, length: wordLength)
+    }
+
+    private func elementFrame(_ element: AXUIElement) -> CGRect? {
+        if let value = attribute("AXFrame", of: element), CFGetTypeID(value) == AXValueGetTypeID() {
+            var rect = CGRect.zero
+            if AXValueGetValue(value as! AXValue, .cgRect, &rect),
+               !rect.isNull, !rect.isInfinite, !rect.isEmpty,
+               rect.width < 4_000, rect.height < 400 {
+                return rect
+            }
+        }
+        guard let positionValue = attribute(kAXPositionAttribute, of: element),
+              let sizeValue = attribute(kAXSizeAttribute, of: element),
+              CFGetTypeID(positionValue) == AXValueGetTypeID(),
+              CFGetTypeID(sizeValue) == AXValueGetTypeID()
+        else { return nil }
+        var position = CGPoint.zero
+        var size = CGSize.zero
+        guard AXValueGetValue(positionValue as! AXValue, .cgPoint, &position),
+              AXValueGetValue(sizeValue as! AXValue, .cgSize, &size),
+              size.width > 0, size.height > 0, size.width < 4_000, size.height < 400
+        else { return nil }
+        return CGRect(origin: position, size: size)
+    }
+
     private func marker(before marker: AXTextMarker, count: Int, of element: AXUIElement) -> AXTextMarker? {
         self.marker(from: marker, offset: -count, of: element)
     }
