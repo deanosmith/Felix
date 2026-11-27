@@ -450,6 +450,8 @@ final class AccessibilityTextClient {
             guard AXUIElementCopyParameterizedAttributeValue(
                 focused, "AXTextOperation" as CFString, operation as CFDictionary, &result
             ) == .success else { return .unconfirmed }
+            // WebKit replaces the range and then leaves that replacement selected.
+            collapseReplacementSelection(replacementText, caret: caretLocation, on: focused)
         } else {
             pendingSelections.append(PendingSelection(
                 snapshot: expected, originalRange: editRange,
@@ -501,7 +503,10 @@ final class AccessibilityTextClient {
             }
         }
         guard await waitUntil({
-            self.recoverPendingSelection()
+            if usesAtomicOperation {
+                self.collapseReplacementSelection(replacementText, caret: caretLocation, on: focused)
+            }
+            return self.recoverPendingSelection()
                 && self.matches(expected, text: replacementContext, caret: caretLocation)
         }) else {
             failureReason = "Editor did not confirm replacement text and caret"
@@ -524,6 +529,27 @@ final class AccessibilityTextClient {
         return .applied(
             snapshot: updated,
             bounds: bounds(of: replacementRange, in: updated)
+        )
+    }
+
+    private func collapseReplacementSelection(
+        _ replacement: String, caret: Int, on element: AXUIElement
+    ) {
+        let collapsed = NSRange(location: caret, length: 0)
+        if selectedRange(of: element) == collapsed { return }
+        guard let selected = selectedTextMarkers(of: element),
+              (parameterizedAttribute(
+                "AXStringForTextMarkerRange", value: selected, of: element
+              ) as? String) == replacement
+        else { return }
+        let end = AXTextMarkerRangeCopyEndMarker(selected)
+        let markers = AXTextMarkerRangeCreate(nil, end, end)
+        _ = setSelection(collapsed, markers: markers, on: element)
+        guard selectedRange(of: element) != collapsed else { return }
+        var requested = CFRange(location: caret, length: 0)
+        guard let value = AXValueCreate(.cfRange, &requested) else { return }
+        _ = AXUIElementSetAttributeValue(
+            element, kAXSelectedTextRangeAttribute as CFString, value
         )
     }
 

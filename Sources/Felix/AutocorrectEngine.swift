@@ -691,6 +691,20 @@ final class AutocorrectEngine: NSObject {
                 }
                 return
             }
+            // WKWebView contenteditable reports a readable caret whose value stays empty or a
+            // newline while the typed word lives only in descendant text. Keyboard tracking can
+            // still reach that caret; numeric spelling cannot.
+            if exposedTextOmitsTypedWord(resolved) {
+                if attempt < 2 {
+                    queueCorrection(revision: revision, started: started, attempt: attempt + 1)
+                } else {
+                    await correctOpaque(
+                        in: OpaqueTextTarget(element: resolved.element, processID: resolved.processID),
+                        revision: revision, started: started, stage: &stage
+                    )
+                }
+                return
+            }
             typedTarget = resolved.element
             snapshot = resolved
         }
@@ -773,6 +787,18 @@ final class AutocorrectEngine: NSObject {
         ))
         onCorrection?(bounds)
         onChange?()
+    }
+
+    private func exposedTextOmitsTypedWord(_ snapshot: TextSnapshot) -> Bool {
+        let typed = typedBuffer.replacingOccurrences(of: "\u{00A0}", with: " ")
+        guard typed.last?.isWhitespace == true else { return false }
+        let typedTokens = typed.split(whereSeparator: { $0.isWhitespace })
+        guard let token = typedTokens.last, token.count >= 2 else { return false }
+        let prefix = (snapshot.text as NSString).substring(to: snapshot.caretOffset)
+            .replacingOccurrences(of: "\u{00A0}", with: " ")
+        if prefix.contains(String(token)) { return false }
+        let exposedWord = prefix.split(whereSeparator: { $0.isWhitespace }).last.map(String.init) ?? ""
+        return exposedWord.count < 2
     }
 
     private func correctOpaque(
