@@ -50,6 +50,7 @@ final class AutocorrectEngine: NSObject {
         var range: NSRange
         let original: String
         let replacement: String
+        let trailing: String
         var wasReverted = false
     }
 
@@ -69,6 +70,8 @@ final class AutocorrectEngine: NSObject {
     var onCorrection: ((CGRect?) -> Void)?
     var onFeedbackReset: (() -> Void)?
     private(set) var isPaused = UserDefaults.standard.bool(forKey: "isPaused")
+    private(set) var ignoresRejectedCorrections =
+        UserDefaults.standard.object(forKey: "ignoresRejectedCorrections") as? Bool ?? true
     private(set) var sensitivity = CorrectionSensitivity(
         rawValue: UserDefaults.standard.string(forKey: "correctionSensitivity") ?? ""
     ) ?? .aggressive
@@ -80,6 +83,8 @@ final class AutocorrectEngine: NSObject {
     let applicationFilter = ApplicationFilter()
     private lazy var client = AccessibilityTextClient(applicationFilter: applicationFilter)
     private let policy = CorrectionPolicy()
+    private var rejectedCorrections =
+        UserDefaults.standard.dictionary(forKey: "rejectedCorrections") as? [String: [String]] ?? [:]
     private let permissionLog = Logger(subsystem: "local.deanmsmith.Felix", category: "Permissions")
     private let correctionLog = Logger(subsystem: "local.deanmsmith.Felix", category: "Correction")
     private var receivedKeyboardEvent = false
@@ -117,7 +122,7 @@ final class AutocorrectEngine: NSObject {
         return "Active"
     }
 
-    var canUndo: Bool {
+    private var canUndo: Bool {
         undoRecord?.wasReverted == false
     }
 
@@ -182,6 +187,12 @@ final class AutocorrectEngine: NSObject {
         onFeedbackReset?()
         if !isPaused { tapIsSuspended = false }
         refreshAccess()
+        onChange?()
+    }
+
+    func toggleIgnoreRejectedCorrections() {
+        ignoresRejectedCorrections.toggle()
+        UserDefaults.standard.set(ignoresRejectedCorrections, forKey: "ignoresRejectedCorrections")
         onChange?()
     }
 
@@ -258,22 +269,26 @@ final class AutocorrectEngine: NSObject {
     }
 
     @discardableResult
-    func undoLastCorrection(atWordEnd: Bool = false) -> Bool {
+    private func undoLastCorrection(atWordEnd: Bool = false, rememberRejection: Bool = false) -> Bool {
         guard canUndo, let state = undoRecord else { return false }
         pendingCorrection?.cancel()
         switch state {
         case let .opaque(record):
-            return revertOpaqueCorrection(record, atWordEnd: atWordEnd)
+            return revertOpaqueCorrection(record, atWordEnd: atWordEnd, rememberRejection: rememberRejection)
         case let .snapshot(record):
             let currentRevision = revision
             pendingCorrection = Task { [weak self] in
-                await self?.revertCorrection(record, atWordEnd: atWordEnd, revision: currentRevision)
+                await self?.revertCorrection(
+                    record, atWordEnd: atWordEnd, rememberRejection: rememberRejection, revision: currentRevision
+                )
             }
             return true
         }
     }
 
-    private func revertOpaqueCorrection(_ record: OpaqueUndoRecord, atWordEnd: Bool) -> Bool {
+    private func revertOpaqueCorrection(
+        _ record: OpaqueUndoRecord, atWordEnd: Bool, rememberRejection: Bool
+    ) -> Bool {
         guard client.matchesOpaqueTarget(record.target) else {
             undoRecord = nil
             resetTypedContext()
@@ -320,16 +335,16 @@ final class AutocorrectEngine: NSObject {
             ),
             original: record.original,
             replacement: record.replacement,
+            trailing: trailing,
             wasReverted: true
         ))
-        revision &+= 1
-        onFeedbackReset?()
-        activity = "Correction reverted"
-        onChange?()
+        finishReverting(original: record.original, replacement: record.replacement, rememberRejection: rememberRejection)
         return true
     }
 
-    private func revertCorrection(_ record: SnapshotUndoRecord, atWordEnd: Bool, revision: UInt64) async {
+    private func revertCorrection(
+        _ record: SnapshotUndoRecord, atWordEnd: Bool, rememberRejection: Bool, revision: UInt64
+    ) async {
         guard !Task.isCancelled, self.revision == revision else { return }
         let expected = record.snapshot
         let deadline = ProcessInfo.processInfo.systemUptime + 0.08
@@ -410,13 +425,53 @@ final class AutocorrectEngine: NSObject {
                 original: record.original, replacement: record.replacement, wasReverted: true
             ))
         }
-        self.revision &+= 1
+        finishReverting(original: record.original, replacement: record.replacement, rememberRejection: rememberRejection)
+    }
+
+    private func finishReverting(original: String, replacement: String, rememberRejection: Bool) {
+        revision &+= 1
         onFeedbackReset?()
-        activity = "Correction reverted"
+        if rememberRejection, ignoresRejectedCorrections {
+            let original = rejectionKey(original)
+            let replacement = rejectionKey(replacement)
+            if rejectedCorrections[original]?.contains(replacement) != true {
+                rejectedCorrections[original, default: []].append(replacement)
+                UserDefaults.standard.set(rejectedCorrections, forKey: "rejectedCorrections")
+            }
+            activity = "Correction reverted and remembered"
+        } else {
+            activity = "Correction reverted"
+        }
         onChange?()
     }
 
-    private func handleBackspace() -> Bool {
+    private func rejectionKey(_ text: String) -> String {
+        text.replacingOccurrences(of: "\u{00A0}", with: " ")
+    }
+
+    private func isRememberedRejection(_ candidate: CorrectionCandidate) -> Bool {
+        ignoresRejectedCorrections
+            && rejectedCorrections[rejectionKey(candidate.original)]?.contains(rejectionKey(candidate.replacement)) == true
+    }
+
+    private func handleUndoCommand(rememberRejection: Bool) -> Bool {
+        switch undoRecord {
+        case let .snapshot(record) where !record.wasReverted:
+            guard case let .caret(location) = client.selection(in: record.snapshot),
+                  location >= NSMaxRange(record.range), location <= record.snapshot.selection.location
+            else { return false }
+        case let .opaque(record) where !record.wasReverted:
+            let source = typedBuffer as NSString
+            let end = NSMaxRange(record.range)
+            guard end <= source.length, record.trailing.hasPrefix(source.substring(from: end))
+            else { return false }
+        default:
+            return false
+        }
+        return undoLastCorrection(rememberRejection: rememberRejection)
+    }
+
+    private func handleBackspace(rememberRejection: Bool) -> Bool {
         guard let state = undoRecord else { return false }
         switch state {
         case let .opaque(record):
@@ -441,7 +496,7 @@ final class AutocorrectEngine: NSObject {
                 undoRecord = nil
                 return false
             }
-            return undoLastCorrection(atWordEnd: true)
+            return undoLastCorrection(atWordEnd: true, rememberRejection: rememberRejection)
         case let .snapshot(record):
             let deadline = ProcessInfo.processInfo.systemUptime + 0.08
             repeat {
@@ -460,7 +515,7 @@ final class AutocorrectEngine: NSObject {
                             return false
                         }
                         // Only read full text when the verified caret reaches the corrected word.
-                        return undoLastCorrection(atWordEnd: true)
+                        return undoLastCorrection(atWordEnd: true, rememberRejection: rememberRejection)
                     }
                 case .changed:
                     undoRecord = nil
@@ -585,7 +640,7 @@ final class AutocorrectEngine: NSObject {
         let undoCommand = keyCode == kVK_ANSI_Z && modifiers == .maskCommand
             && !flags.contains(.maskShift)
         if undoKey {
-            if handleBackspace() { return true }
+            if handleBackspace(rememberRejection: !isRepeat) { return true }
             if !typedBuffer.isEmpty {
                 typedBuffer.removeLast()
                 if case let .opaque(record) = undoRecord,
@@ -595,7 +650,7 @@ final class AutocorrectEngine: NSObject {
             }
             return false
         }
-        if undoCommand, undoLastCorrection() { return true }
+        if undoCommand, handleUndoCommand(rememberRejection: !isRepeat) { return true }
         if !modifiers.isEmpty
             || isCaretNavigation || keyCode == kVK_Return || keyCode == kVK_ANSI_KeypadEnter
             || keyCode == kVK_ForwardDelete || keyCode == kVK_Delete {
@@ -759,6 +814,10 @@ final class AutocorrectEngine: NSObject {
                 }
             }
         }
+        guard !isRememberedRejection(candidate) else {
+            setActivity("Remembered rejected correction")
+            return
+        }
         stage = "Replacing text"
         let result = await client.replace(
             range: range, original: candidate.original,
@@ -854,6 +913,10 @@ final class AutocorrectEngine: NSObject {
                 }
             }
         }
+        guard !isRememberedRejection(candidate) else {
+            setActivity("Remembered rejected correction")
+            return
+        }
 
         let suffixRange = NSRange(
             location: NSMaxRange(candidate.range),
@@ -895,17 +958,8 @@ final class AutocorrectEngine: NSObject {
             return
         }
 
-        typedBuffer = source.replacingCharacters(in: editRange, with: replacementSegment)
-        let bounds = await client.bounds(
-            ofWord: candidate.replacement, typed: typedBuffer, in: target.element
-        )
-        correctionCount += 1
-        lastCorrection = candidate
-        activity = bounds == nil ? "Correction applied; word bounds unavailable" : "Correction applied"
-        correctionLog.notice("Correction applied")
-        if bounds == nil {
-            correctionLog.notice("Word glow unavailable: editor did not expose text bounds")
-        }
+        let updatedBuffer = source.replacingCharacters(in: editRange, with: replacementSegment)
+        typedBuffer = updatedBuffer
         undoRecord = .opaque(OpaqueUndoRecord(
             target: target,
             range: NSRange(
@@ -913,10 +967,21 @@ final class AutocorrectEngine: NSObject {
                 length: (candidate.replacement as NSString).length
             ),
             original: candidate.original,
-            replacement: candidate.replacement
+            replacement: candidate.replacement,
+            trailing: suffix
         ))
+        correctionCount += 1
+        lastCorrection = candidate
+        setActivity("Correction applied")
+        let bounds = await client.bounds(
+            ofWord: candidate.replacement, typed: updatedBuffer, in: target.element
+        )
+        guard !Task.isCancelled, self.revision == revision else { return }
+        if bounds == nil {
+            setActivity("Correction applied; word bounds unavailable")
+            correctionLog.notice("Word glow unavailable: editor did not expose text bounds")
+        }
         onCorrection?(bounds)
-        onChange?()
     }
 
     private func setActivity(_ message: String) {

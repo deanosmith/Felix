@@ -2,6 +2,11 @@ import Foundation
 import OSLog
 
 struct TypingProfile: Codable, Equatable, Sendable {
+    struct ReplacementRow {
+        var shortcut: String
+        var replacement: String
+    }
+
     var fixesCapitals = true
     var fixesRepeatedLetters = true
     var fixesSpaces = true
@@ -10,12 +15,8 @@ struct TypingProfile: Codable, Equatable, Sendable {
     static func load(from defaults: UserDefaults = .standard) -> TypingProfile {
         guard let data = defaults.data(forKey: "typingProfile") else { return TypingProfile() }
         do {
-            let profile = try JSONDecoder().decode(TypingProfile.self, from: data)
-            guard profile.replacements.allSatisfy({
-                isValidPhrase($0.key) && isValidPhrase($0.value) && $0.key != $0.value
-            }) else {
-                throw ProfileError.invalidReplacement
-            }
+            var profile = try JSONDecoder().decode(TypingProfile.self, from: data)
+            profile.replacements = try validatedReplacements(profile.replacementRows)
             return profile
         } catch {
             Logger(subsystem: "local.deanmsmith.Felix", category: "Correction")
@@ -28,21 +29,30 @@ struct TypingProfile: Codable, Equatable, Sendable {
         defaults.set(try JSONEncoder().encode(self), forKey: "typingProfile")
     }
 
-    var replacementText: String {
+    var replacementRows: [ReplacementRow] {
         replacements.sorted { $0.key < $1.key }
-            .map { "\($0.key) = \($0.value)" }.joined(separator: "\n")
+            .map { ReplacementRow(shortcut: $0.key, replacement: $0.value) }
     }
 
-    static func parseReplacements(_ text: String) throws -> [String: String] {
+    static func validatedReplacements(_ rows: [ReplacementRow]) throws -> [String: String] {
         var replacements: [String: String] = [:]
-        for line in text.components(separatedBy: .newlines) {
-            guard !line.trimmingCharacters(in: .whitespaces).isEmpty else { continue }
-            let parts = line.components(separatedBy: "=")
-                .map { $0.trimmingCharacters(in: .whitespaces) }
-            guard parts.count == 2, isValidPhrase(parts[0]), isValidPhrase(parts[1]),
-                  parts[0] != parts[1], replacements[parts[0]] == nil
-            else { throw ProfileError.invalidReplacement }
-            replacements[parts[0]] = parts[1]
+        for (index, row) in rows.enumerated() {
+            let shortcut = row.shortcut.trimmingCharacters(in: .whitespaces)
+            let replacement = row.replacement.trimmingCharacters(in: .whitespaces)
+            let rowNumber = index + 1
+            guard isValidPhrase(shortcut) else {
+                throw ProfileError(row: rowNumber, message: "Enter one or two lowercase English words of up to 32 letters each in Shortcut.")
+            }
+            guard isValidPhrase(replacement) else {
+                throw ProfileError(row: rowNumber, message: "Enter one or two lowercase English words of up to 32 letters each in Replacement.")
+            }
+            guard shortcut != replacement else {
+                throw ProfileError(row: rowNumber, message: "Shortcut and replacement must differ.")
+            }
+            guard replacements[shortcut] == nil else {
+                throw ProfileError(row: rowNumber, message: "This shortcut is already in the list.")
+            }
+            replacements[shortcut] = replacement
         }
         return replacements
     }
@@ -55,11 +65,12 @@ struct TypingProfile: Codable, Equatable, Sendable {
         }
     }
 
-    enum ProfileError: LocalizedError {
-        case invalidReplacement
+    struct ProfileError: LocalizedError {
+        let row: Int
+        let message: String
 
         var errorDescription: String? {
-            "Use one replacement per line: typo = correction. Each side must contain one or two lowercase English words, up to 32 letters each. Duplicate typos and unchanged replacements are not allowed."
+            "Row \(row): \(message)"
         }
     }
 }

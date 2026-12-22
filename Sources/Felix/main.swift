@@ -16,6 +16,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let activity = NSMenuItem(title: "", action: nil, keyEquivalent: "")
     private var pause: NSMenuItem!
     private var ignore: NSMenuItem!
+    private var ignoreRejected: NSMenuItem!
     private var sensitivityItems: [NSMenuItem] = []
     private var typingProfileItems: [NSMenuItem] = []
     private var applicationFilterModeItems: [NSMenuItem] = []
@@ -37,6 +38,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         add("Replacements...", action: #selector(editReplacements), symbol: "pencil", to: menu)
         ignore = add("Ignore Last Correction", action: #selector(ignoreLast), symbol: "text.badge.minus", to: menu)
         ignore.toolTip = "Ignore the original word or phrase from the last correction"
+        ignoreRejected = NSMenuItem(
+            title: "Ignore Rejected Corrections", action: #selector(toggleIgnoreRejected), keyEquivalent: ""
+        )
+        ignoreRejected.target = self
+        ignoreRejected.toolTip = "Remember a correction when you undo it. Turning this off keeps saved exceptions but stops using them."
+        menu.addItem(ignoreRejected)
         let other = NSMenu(title: "Other")
         other.autoenablesItems = false
         let otherItem = NSMenuItem(title: other.title, action: nil, keyEquivalent: "")
@@ -210,6 +217,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             option.state = (option.representedObject as? String) == engine.applicationFilter.mode.rawValue ? .on : .off
         }
         ignore.isEnabled = engine.lastCorrection != nil
+        ignoreRejected.state = engine.ignoresRejectedCorrections ? .on : .off
         statusItem?.button?.toolTip = "Felix: \(engine.status) (\(engine.sensitivity.title))"
     }
 
@@ -307,31 +315,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func editReplacements() {
         let alert = NSAlert()
         alert.messageText = "Personal Replacements"
-        alert.informativeText = "Use lowercase English words: typo = correction, one per line. Each side can contain one or two words. Initial capitalisation is preserved. These explicit rules override spelling and name detection, but not protected fields, tokens containing numbers or symbols, or ignored words."
+        alert.informativeText = "Enter what you type in Shortcut and what Felix should insert in Replacement. Each can contain one or two lowercase English words. Initial capitalisation is preserved. These rules override spelling and name detection, but not protected fields, tokens containing numbers or symbols, or ignored words."
         alert.addButton(withTitle: "Save")
         alert.addButton(withTitle: "Cancel")
-        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 460, height: 220))
-        scroll.hasVerticalScroller = true
-        scroll.borderType = .bezelBorder
-        let editor = NSTextView(frame: scroll.contentView.bounds)
-        editor.isRichText = false
-        editor.isAutomaticQuoteSubstitutionEnabled = false
-        editor.isAutomaticDashSubstitutionEnabled = false
-        editor.isAutomaticTextReplacementEnabled = false
-        editor.isAutomaticSpellingCorrectionEnabled = false
-        editor.font = .monospacedSystemFont(ofSize: 13, weight: .regular)
-        editor.isVerticallyResizable = true
-        editor.autoresizingMask = [.width]
-        editor.textContainer?.widthTracksTextView = true
-        editor.string = engine.typingProfile.replacementText
-        scroll.documentView = editor
-        alert.accessoryView = scroll
-        alert.window.initialFirstResponder = editor
+        let editor = ReplacementEditor(rows: engine.typingProfile.replacementRows)
+        alert.accessoryView = editor
         NSApplication.shared.activate(ignoringOtherApps: true)
         while alert.runModal() == .alertFirstButtonReturn {
             do {
                 var profile = engine.typingProfile
-                profile.replacements = try TypingProfile.parseReplacements(editor.string)
+                profile.replacements = try editor.validatedReplacements()
                 try engine.setTypingProfile(profile)
                 return
             } catch {
@@ -505,6 +498,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
             self?.engine.ignoreLastWord()
         }
+    }
+
+    @objc private func toggleIgnoreRejected() {
+        engine.toggleIgnoreRejectedCorrections()
     }
 
     @objc private func checkFocusedField() {
